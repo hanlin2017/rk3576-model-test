@@ -1,0 +1,135 @@
+name: Convert custom ONNX to RK3576 RKNN
+
+on:
+  workflow_dispatch:
+    inputs:
+      precision:
+        description: "fp = no quantization; int8 = use calibration images"
+        required: true
+        default: fp
+        type: choice
+        options:
+          - fp
+          - int8
+
+permissions:
+  contents: read
+
+jobs:
+  convert:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install RKNN Toolkit2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libglib2.0-0
+          python -m pip install "rknn-toolkit2==2.3.2" "onnx==1.16.1"
+          python -c "import onnx; print('ONNX:', onnx.__version__); assert hasattr(onnx, 'mapping'), 'onnx.mapping is missing'"
+
+      - name: Convert ONNX to RKNN
+        env:
+          PRECISION: ${{ inputs.precision }}
+        run: |
+          python -u - <<'PY'
+          import os
+          from pathlib import Path
+
+          import onnx
+          from rknn.api import RKNN
+
+          root = Path.cwd()
+          source = root / "models" / "best.onnx"
+          if not source.is_file() or source.stat().st_size == 0:
+              raise SystemExit("ERROR: models/best.onnx is missing or empty")
+
+          precision = os.environ["PRECISION"]
+          if precision not in {"fp", "int8"}:
+              raise SystemExit(f"ERROR: unsupported precision: {precision}")
+          quantize = precision == "int8"
+
+          out_dir = root / "dist"
+          out_dir.mkdir(exist_ok=True)
+          output = out_dir / "best-rk3576.rknn"
+
+          print("Checking ONNX:", source, flush=True)
+          onnx.checker.check_model(str(source))
+          graph = onnx.load(str(source), load_external_data=False).graph
+          for kind, tensors in [("input", graph.input), ("output", graph.output)]:
+              for tensor in tensors:
+                  dims = [
+                      d.dim_value if d.HasField("dim_value") else (d.dim_param or "?")
+                      for d in tensor.type.tensor_type.shape.dim
+                  ]
+                  print(f"{kind}: {tensor.name} {dims}", flush=True)
+
+          build_options = {"do_quantization": quantize}
+          if quantize:
+              calibration = root / "calibration"
+              images = sorted(
+                  p.resolve()
+                  for p in calibration.rglob("*")
+                  if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png"}
+              )
+              if not images:
+                  raise SystemExit(
+                      "ERROR: INT8 needs JPG/PNG images under calibration/. "
+                      "Upload calibration images or choose fp."
+                  )
+              if any(any(c.isspace() for c in str(p)) for p in images):
+                  raise SystemExit("ERROR: calibration image paths must not contain spaces")
+              dataset = out_dir / "calibration-list.txt"
+              dataset.write_text(
+                  "\n".join(str(p) for p in images) + "\n", encoding="utf-8"
+              )
+              build_options["dataset"] = str(dataset)
+              print(f"Calibration images: {len(images)}", flush=True)
+
+          def check(step, rc):
+              if rc != 0:
+                  raise SystemExit(f"ERROR: {step} failed, code={rc}")
+
+          rknn = RKNN(verbose=True)
+          try:
+              print("Configuring RK3576", flush=True)
+              # Standard Ultralytics ONNX expects normalized RGB input.
+              # With this config, the C++ runtime should supply RGB bytes (0–255).
+              rknn.config(
+                  target_platform="rk3576",
+                  mean_values=[[0, 0, 0]],
+                  std_values=[[255, 255, 255]],
+              )
+
+              print("Loading ONNX", flush=True)
+              check("load_onnx", rknn.load_onnx(model=str(source)))
+
+              print(f"Building RKNN ({precision})", flush=True)
+              check("build", rknn.build(**build_options))
+
+              print("Exporting RKNN", flush=True)
+              check("export_rknn", rknn.export_rknn(str(output)))
+          finally:
+              rknn.release()
+
+          if not output.is_file() or output.stat().st_size == 0:
+              raise SystemExit("ERROR: RKNN output is missing or empty")
+          print(f"DONE: {output.name} ({output.stat().st_size:,} bytes)", flush=True)
+          PY
+
+      - name: Upload RKNN artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: best-rk3576-${{ inputs.precision }}
+          path: dist/best-rk3576.rknn
+          if-no-files-found: error
