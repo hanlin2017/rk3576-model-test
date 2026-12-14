@@ -50,9 +50,9 @@ jobs:
           from rknn.api import RKNN
 
           root = Path.cwd()
-          source = root / "models" / "yolov8n-face-rockchip9.onnx.onnx"
+          source = root / "models" / "yolov8n-face-rockchip9.onnx"
           if not source.is_file() or source.stat().st_size == 0:
-              raise SystemExit("ERROR: models/yolov8n-face-rockchip9.onnx.onnx is missing or empty")
+              raise SystemExit("ERROR: models/yolov8n-face-rockchip9.onnx is missing or empty")
 
           precision = os.environ["PRECISION"]
           if precision not in {"fp", "int8"}:
@@ -61,7 +61,7 @@ jobs:
 
           out_dir = root / "dist"
           out_dir.mkdir(exist_ok=True)
-          output = out_dir / "yolov8n-face-rockchip9.onnx-rk3576.rknn"
+          output = out_dir / "yolov8n-face-rockchip9-rk3576.rknn"
 
           print("Checking ONNX:", source, flush=True)
           onnx.checker.check_model(str(source))
@@ -130,6 +130,6 @@ jobs:
       - name: Upload RKNN artifact
         uses: actions/upload-artifact@v4
         with:
-          name: yolov8n-face-rockchip9.onnx-rk3576-${{ inputs.precision }}
-          path: dist/yolov8n-face-rk3576.rknn
+          name: yolov8n-face-rockchip9-rk3576-${{ inputs.precision }}
+          path: dist/yolov8n-face-rockchip9-rk3576.rknn
           if-no-files-found: error
