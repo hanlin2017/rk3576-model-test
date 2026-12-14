@@ -26,6 +26,13 @@ jobs:
         with:
           lfs: true
 
+      - name: Check ONNX path
+        run: |
+          git log -1 --oneline
+          git ls-tree -r --name-only HEAD -- models/
+          ls -lah models/ || true
+          test -s models/yolov8n-face-rockchip9.onnx
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
